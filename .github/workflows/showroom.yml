@@ -1,0 +1,73 @@
+name: Render showroom (1080p)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.p.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: p
+        run: python3 showroom/shots.py >> "$GITHUB_OUTPUT"
+
+  render:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    name: ${{ matrix.shot }} ${{ matrix.start }}-${{ matrix.end }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install Blender
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libxrender1 libxi6 libxkbcommon0 libsm6 libxxf86vm1 libxfixes3 libgl1
+          pip install bpy==5.0.1
+      - name: Get model
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download model -p r-engine.glb
+      - name: Render
+        run: python showroom/scene.py ${{ matrix.shot }} ${{ matrix.start }} ${{ matrix.end }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: show-${{ matrix.shot }}-${{ matrix.start }}
+          path: out/
+          overwrite: true
+          if-no-files-found: ignore
+          retention-days: 7
+
+  video:
+    needs: render
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: show-*
+          path: frames
+          merge-multiple: true
+      - name: Cut the video
+        run: python3 showroom/assemble.py frames
+      - uses: actions/upload-artifact@v4
+        with:
+          name: showroom-video
+          path: |
+            showroom-full.mp4
+            clips/*.mp4
+            
