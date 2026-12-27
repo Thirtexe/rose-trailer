@@ -1,0 +1,107 @@
+name: Render full trailer (final 1080p)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.p.outputs.matrix }}
+      W: ${{ steps.p.outputs.W }}
+      SPP: ${{ steps.p.outputs.SPP }}
+      FPS: ${{ steps.p.outputs.FPS }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Split frames into jobs
+        id: p
+        env:
+          QUALITY: final
+          SHOTS: all
+        run: python3 trailer/timeline.py >> "$GITHUB_OUTPUT"
+      - name: Download shared assets once (so every job builds the same scene)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p assets
+          gh release download model -p r-engine.glb
+          curl -fsSL --retry 5 -o assets/earth.jpg \
+            https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/textures/planets/earth_atmos_2048.jpg
+          URL=$(curl -fsSL --retry 5 -A rose-engine-trailer https://api.polyhaven.com/files/forrest_ground_01 | jq -r '.Diffuse."2k".jpg.url')
+          curl -fsSL --retry 5 -A rose-engine-trailer -o assets/forrest_ground_01_Diffuse.jpg "$URL"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: assets
+          path: |
+            assets/
+            r-engine.glb
+          retention-days: 7
+
+  render:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    name: ${{ matrix.shot }} ${{ matrix.start }}-${{ matrix.end }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install Blender
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libxrender1 libxi6 libxkbcommon0 libsm6 libxxf86vm1 libxfixes3 libgl1
+          pip install bpy==5.0.1
+      - uses: actions/download-artifact@v4
+        with:
+          name: assets
+      - name: Render
+        env:
+          W: ${{ needs.plan.outputs.W }}
+          SPP: ${{ needs.plan.outputs.SPP }}
+          FPS: ${{ needs.plan.outputs.FPS }}
+        run: python trailer/scene.py ${{ matrix.shot }} ${{ matrix.start }} ${{ matrix.end }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: frames-${{ matrix.shot }}-${{ matrix.start }}
+          path: out/
+          overwrite: true
+          if-no-files-found: ignore
+          retention-days: 7
+
+  video:
+    needs: [plan, render]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          pip install numpy scipy
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: frames-*
+          path: frames
+          merge-multiple: true
+      - name: Edit, sound design, encode
+        env:
+          FPS: ${{ needs.plan.outputs.FPS }}
+          SHOTS: all
+        run: python trailer/assemble.py frames
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rose-engine-trailer
+          path: |
+            rose-engine-trailer.mp4
+            build/audio.wav
+            
